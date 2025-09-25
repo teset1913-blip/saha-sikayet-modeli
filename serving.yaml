@@ -1,54 +1,61 @@
-# serving.yaml
 apiVersion: ai.sap.com/v1alpha1
 kind: ServingTemplate
 metadata:
-  name: text-classification-serving-v1 # Versiyon numarası ekleyerek benzersiz yapalım
+  name: text-classification-serving-v1
   annotations:
-    scenarios.ai.sap.com/id: "saha-sikayet-scenariolari" # Eğitimdeki senaryo ID'si ile AYNI OLMALI
-    executables.ai.sap.com/id: "ozel-sikayet-sunumu"
-    executables.ai.sap.com/name: "Özel Şikayet Modeli Sunumu"
+    scenarios.ai.sap.com/description: "Saha Şikayet Sınıflandırma"
+    scenarios.ai.sap.com/name: "Saha Şikayet"
+    executables.ai.sap.com/description: "Özel Şikayet Modeli Sunumu"
+    executables.ai.sap.com/name: "ozel-sikayet-sunumu"
+    artifacts.ai.sap.com/complaintmodel.kind: "model"   # model placeholder'ı için tür
   labels:
-    ai.sap.com/resourcePlan: starter
+    scenarios.ai.sap.com/id: "saha-sikayet-scenariolari"  # EĞİTİMLE AYNI OLMALI
+    ai.sap.com/version: "1.0.0"
 spec:
+  inputs:
+    artifacts:
+      - name: complaintmodel                  # placeholder adı
   template:
-    spec:
-      containers:
-      - name: srv-container
-        image: docker.io/library/python:3.9-slim
-        ports:
-        - containerPort: 9001 # Konteynerin içindeki port
-          name: http
-        command: ["/bin/sh", "-c"]
-        args:
-          - |
-            pip install flask joblib scikit-learn pandas && \
-            python -c "
-            import os
-            import joblib
-            from flask import Flask, request, jsonify
-
-            app = Flask(__name__)
-
-            MODEL_PATH = '/mnt/models' # AI Core'un modeli bu yola koyacağını varsayıyoruz
-            model = joblib.load(os.path.join(MODEL_PATH, 'model.pkl'))
-            vectorizer = joblib.load(os.path.join(MODEL_PATH, 'vectorizer.pkl'))
-            print('Model sunucu için başarıyla yüklendi.')
-
-            @app.route('/v1/predict', methods=['POST'])
-            def predict():
-                data = request.get_json(force=True)
-                text_to_predict = data.get('texts', []) # Gelen JSON formatını yakala
-                if not text_to_predict:
-                    return jsonify({'error': 'texts alanı eksik veya boş'}), 400
-                
-                # Tahmin yap
-                text_vec = vectorizer.transform(text_to_predict)
-                prediction = model.predict(text_vec)
-
-                # Cevabı hazırla
-                response = {'predictions': [{'label': p} for p in prediction]}
-                return jsonify(response)
-
-            if __name__ == '__main__':
-                app.run(host='0.0.0.0', port=9001)
-            "
+    apiVersion: "serving.kserve.io/v1beta1"
+    metadata:
+      annotations: |
+        autoscaling.knative.dev/metric: concurrency
+        autoscaling.knative.dev/target: 1
+      labels: |
+        ai.sap.com/resourcePlan: starter      # resource plan BURADA olmalı
+    spec: |
+      predictor:
+        minReplicas: 1
+        maxReplicas: 2
+        containers:
+        - name: srv-container
+          image: docker.io/library/python:3.9-slim
+          ports:
+            - containerPort: 9001
+              protocol: TCP
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              pip install flask joblib scikit-learn pandas && \
+              python -c "
+              import os, joblib
+              from flask import Flask, request, jsonify
+              app = Flask(__name__)
+              MODEL_PATH = '/mnt/models'   # AI Core buraya kopyalar
+              model = joblib.load(os.path.join(MODEL_PATH,'model.pkl'))
+              vectorizer = joblib.load(os.path.join(MODEL_PATH,'vectorizer.pkl'))
+              @app.route('/v1/predict', methods=['POST'])
+              def predict():
+                  data = request.get_json(force=True) or {}
+                  texts = data.get('texts', [])
+                  if not isinstance(texts, list) or not texts:
+                      return jsonify({'error':'texts (list[str]) gerekli'}), 400
+                  X = vectorizer.transform(texts)
+                  y = model.predict(X)
+                  return jsonify({'predictions':[{'label': str(p)} for p in y]})
+              if __name__ == '__main__':
+                  app.run(host='0.0.0.0', port=9001)
+              "
+          env:
+            - name: STORAGE_URI
+              value: "{{inputs.artifacts.complaintmodel}}"  # /mnt/models kopyasını tetikler

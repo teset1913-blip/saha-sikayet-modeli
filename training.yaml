@@ -1,67 +1,62 @@
-# training.yaml
 apiVersion: argoproj.io/v1alpha1
 kind: WorkflowTemplate
 metadata:
-  name: text-classification-training-v1 # Versiyon numarası ekleyerek benzersiz yapalım
+  name: text-classification-training-v1
   annotations:
-    scenarios.ai.sap.com/id: "saha-sikayet-scenariolari"
-    scenarios.ai.sap.com/name: "Saha Şikayet Sınıflandırma Senaryoları"
-    scenarios.ai.sap.com/description: "Özel olarak hazırlanan şikayet sınıflandırma senaryosu"
-    executables.ai.sap.com/id: "ozel-sikayet-egitimi"
-    executables.ai.sap.com/name: "Özel Şikayet Modeli Eğitimi"
+    scenarios.ai.sap.com/description: "Saha Şikayet Sınıflandırma Senaryoları"
+    scenarios.ai.sap.com/name: "Saha Şikayet"
     executables.ai.sap.com/description: "scikit-learn ile basit bir modeli eğitir"
+    executables.ai.sap.com/name: "ozel-sikayet-egitimi"
     artifacts.ai.sap.com/dataset.kind: "dataset"
-    artifacts.ai.sap.com/model.kind: "model"
+    artifacts.ai.sap.com/complaintmodel.kind: "model"
+  labels:
+    scenarios.ai.sap.com/id: "saha-sikayet-scenariolari"
+    ai.sap.com/version: "1.0.0"
 spec:
   entrypoint: training-container
   templates:
   - name: training-container
+    metadata:
+      labels:
+        ai.sap.com/resourcePlan: starter  # resource plan adım seviyesinde
     inputs:
       artifacts:
-      - name: dataset # AI Core'un veri setini bu isimle vereceğini belirtiyoruz
-        path: /app/data # Konteyner içinde verinin konulacağı yer
+      - name: dataset
+        path: /app/data
     outputs:
       artifacts:
-      - name: model # AI Core'un modeli bu isimle beklediğini belirtiyoruz
-        path: /app/model # Konteyner içinden modelin alınacağı yer
+      - name: complaintmodel
+        globalName: complaintmodel           # S3/AI Core kaydı için önerilir
+        path: /app/model
+        archive:
+          none: {}
     container:
-      image: docker.io/library/python:3.9-slim # Kullanacağımız hazır Docker imajı
+      image: docker.io/library/python:3.9-slim
       command: ["/bin/sh", "-c"]
       args:
         - |
           pip install pandas scikit-learn joblib && \
           python -c "
-          import os
-          import pandas as pd
+          import os, pandas as pd, joblib
           from sklearn.feature_extraction.text import TfidfVectorizer
           from sklearn.linear_model import LogisticRegression
-          import joblib
 
           DATASET_PATH = '/app/data'
           MODEL_OUTPUT_PATH = '/app/model'
 
-          print('Eğitim başlıyor...')
-          # Veri setini yükle (AI Core tarafından sağlanan CSV dosyasını bul)
-          csv_file = [f for f in os.listdir(DATASET_PATH) if f.endswith('.csv')][0]
-          df = pd.read_csv(os.path.join(DATASET_PATH, csv_file))
-          print(f'Veri seti yüklendi: {df.shape}')
+          csvs = [f for f in os.listdir(DATASET_PATH) if f.endswith('.csv')]
+          if not csvs:
+              raise FileNotFoundError('CSV veri seti bulunamadı')
+          df = pd.read_csv(os.path.join(DATASET_PATH, csvs[0]))
 
-          # Veriyi hazırla
-          X = df['text']
-          y = df['label']
+          X, y = df['text'], df['label']
+          vec = TfidfVectorizer(max_features=5000)
+          Xv = vec.fit_transform(X)
 
-          # Kelimeleri vektörlere dönüştür
-          vectorizer = TfidfVectorizer(max_features=5000)
-          X_vec = vectorizer.fit_transform(X)
+          model = LogisticRegression(max_iter=1000, random_state=42)
+          model.fit(Xv, y)
 
-          # Modeli eğit
-          model = LogisticRegression(random_state=42)
-          model.fit(X_vec, y)
-          print('Model başarıyla eğitildi.')
-
-          # Modeli ve vektörleştiriciyi kaydet
           os.makedirs(MODEL_OUTPUT_PATH, exist_ok=True)
-          joblib.dump(model, os.path.join(MODEL_OUTPUT_PATH, 'model.pkl'))
-          joblib.dump(vectorizer, os.path.join(MODEL_OUTPUT_PATH, 'vectorizer.pkl'))
-          print(f'Model şuraya kaydedildi: {MODEL_OUTPUT_PATH}')
+          joblib.dump(model, os.path.join(MODEL_OUTPUT_PATH,'model.pkl'))
+          joblib.dump(vec, os.path.join(MODEL_OUTPUT_PATH,'vectorizer.pkl'))
           "
