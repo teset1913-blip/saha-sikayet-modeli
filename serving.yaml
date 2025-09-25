@@ -1,0 +1,54 @@
+# serving.yaml
+apiVersion: ai.sap.com/v1alpha1
+kind: ServingTemplate
+metadata:
+  name: text-classification-serving-v1 # Versiyon numarası ekleyerek benzersiz yapalım
+  annotations:
+    scenarios.ai.sap.com/id: "saha-sikayet-scenariolari" # Eğitimdeki senaryo ID'si ile AYNI OLMALI
+    executables.ai.sap.com/id: "ozel-sikayet-sunumu"
+    executables.ai.sap.com/name: "Özel Şikayet Modeli Sunumu"
+  labels:
+    ai.sap.com/resourcePlan: starter
+spec:
+  template:
+    spec:
+      containers:
+      - name: srv-container
+        image: docker.io/library/python:3.9-slim
+        ports:
+        - containerPort: 9001 # Konteynerin içindeki port
+          name: http
+        command: ["/bin/sh", "-c"]
+        args:
+          - |
+            pip install flask joblib scikit-learn pandas && \
+            python -c "
+            import os
+            import joblib
+            from flask import Flask, request, jsonify
+
+            app = Flask(__name__)
+
+            MODEL_PATH = '/mnt/models' # AI Core'un modeli bu yola koyacağını varsayıyoruz
+            model = joblib.load(os.path.join(MODEL_PATH, 'model.pkl'))
+            vectorizer = joblib.load(os.path.join(MODEL_PATH, 'vectorizer.pkl'))
+            print('Model sunucu için başarıyla yüklendi.')
+
+            @app.route('/v1/predict', methods=['POST'])
+            def predict():
+                data = request.get_json(force=True)
+                text_to_predict = data.get('texts', []) # Gelen JSON formatını yakala
+                if not text_to_predict:
+                    return jsonify({'error': 'texts alanı eksik veya boş'}), 400
+                
+                # Tahmin yap
+                text_vec = vectorizer.transform(text_to_predict)
+                prediction = model.predict(text_vec)
+
+                # Cevabı hazırla
+                response = {'predictions': [{'label': p} for p in prediction]}
+                return jsonify(response)
+
+            if __name__ == '__main__':
+                app.run(host='0.0.0.0', port=9001)
+            "
